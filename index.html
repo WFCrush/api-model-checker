@@ -299,7 +299,8 @@
         abortController: null,
         filter: 'all',
         sort: 'default',
-        search: ''
+        search: '',
+        autoProxy: false
       };
 
       const elBaseUrl = document.getElementById('input-base-url');
@@ -406,15 +407,20 @@
         return u;
       }
 
-      function buildFetchUrl(baseUrl, path) {
+      function buildFetchUrl(baseUrl, path, forceSameOrigin = false) {
         const cleanBase = normalizeBaseUrl(baseUrl);
         const target = `${cleanBase}${path}`;
         const proxy = (elProxyUrl.value || '').trim();
-        if (!proxy) return target;
-        if (proxy.endsWith('?') || proxy.endsWith('=')) {
-          return proxy + encodeURIComponent(target);
+        if (proxy) {
+          if (proxy.endsWith('?') || proxy.endsWith('=')) {
+            return proxy + encodeURIComponent(target);
+          }
+          return proxy.replace(/\/+$/, '') + '/' + target;
         }
-        return proxy.replace(/\/+$/, '') + '/' + target;
+        if (forceSameOrigin || state.autoProxy) {
+          return '/api/proxy?url=' + encodeURIComponent(target);
+        }
+        return target;
       }
 
       function formatSec(val) {
@@ -578,6 +584,26 @@
             throw new Error(ctrl.signal.reason === 'timeout' ? '拉取模型列表超时' : '已取消');
           }
           if (err instanceof TypeError && /fetch/i.test(err.message)) {
+            if (!(elProxyUrl.value || '').trim() && !state.autoProxy) {
+              const proxyUrl = buildFetchUrl(group.baseUrl, '/v1/models', true);
+              try {
+                const pResp = await fetch(proxyUrl, {
+                  method: 'GET',
+                  headers: { 'Authorization': `Bearer ${group.key}`, 'Accept': 'application/json' },
+                  signal: ctrl.signal
+                });
+                if (pResp.status !== 404) {
+                  state.autoProxy = true;
+                  const pText = await pResp.text();
+                  if (!pResp.ok) throw new Error(`HTTP ${pResp.status}: ${extractErrorMsg(pText)}`);
+                  const pJson = JSON.parse(pText);
+                  const pList = Array.isArray(pJson.data) ? pJson.data : (Array.isArray(pJson) ? pJson : []);
+                  return pList.map(m => (typeof m === 'string' ? m : m.id)).filter(Boolean);
+                }
+              } catch (pErr) {
+                if (pErr.message && pErr.message.startsWith('HTTP ')) throw pErr;
+              }
+            }
             throw new Error('CORS_BLOCKED');
           }
           throw err;
@@ -983,9 +1009,14 @@
             bodyHtml = `
               <div class="px-5 py-4 bg-rose-50/50 flex flex-wrap items-center justify-between gap-3 text-xs">
                 <span class="text-rose-700">目标站点拦截了浏览器跨域请求 (CORS)，无法直连。</span>
-                <button type="button" data-open-cors-help="1" class="px-3 py-1 rounded-lg bg-white border border-rose-200 text-rose-700 hover:bg-rose-50 font-medium transition">
-                  查看自建免费代理方法
-                </button>
+                <div class="flex flex-wrap items-center gap-2">
+                  <a href="https://vercel.com/new/clone?repository-url=https://github.com/WFCrush/api-model-checker" target="_blank" rel="noopener noreferrer" class="px-3 py-1 rounded-lg bg-neutral-900 text-white hover:bg-neutral-800 font-medium transition">
+                    一键部署到 Vercel（永久免 CORS）
+                  </a>
+                  <button type="button" data-open-cors-help="1" class="px-3 py-1 rounded-lg bg-white border border-rose-200 text-rose-700 hover:bg-rose-50 font-medium transition">
+                    自建 Worker 代理
+                  </button>
+                </div>
               </div>
             `;
           } else if (g.error && total === 0) {
